@@ -4,7 +4,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
-import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -14,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,6 +32,8 @@ import com.dnd.campaignmanager.ui.settings.SettingsScreen
 import com.dnd.campaignmanager.ui.settings.SettingsViewModel
 import com.dnd.campaignmanager.ui.theme.DnDCampaignManagerTheme
 import com.dnd.campaignmanager.ui.theme.*
+import com.dnd.campaignmanager.utils.FileScanner
+import kotlinx.coroutines.launch
 
 sealed class NavRoute(val route: String, val label: String, val icon: ImageVector) {
     object Dashboard : NavRoute("dashboard", "Home", Icons.Default.Home)
@@ -81,6 +83,8 @@ fun MainApp(
     settingsViewModel: SettingsViewModel
 ) {
     val navController = rememberNavController()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     // Propagate file tree to Chat and File Browser whenever it changes
     val fileTree by dashboardViewModel.fileTree.collectAsState()
@@ -91,9 +95,7 @@ fun MainApp(
 
     Scaffold(
         containerColor = DnDDark,
-        bottomBar = {
-            DnDBottomBar(navController = navController)
-        }
+        bottomBar = { DnDBottomBar(navController = navController) }
     ) { innerPadding ->
         NavHost(
             navController = navController,
@@ -101,7 +103,6 @@ fun MainApp(
             modifier = Modifier.padding(innerPadding)
         ) {
             composable(NavRoute.Dashboard.route) {
-                // Propagation to chat/files is handled by LaunchedEffect(fileTree) above
                 DashboardScreen(viewModel = dashboardViewModel)
             }
             composable(NavRoute.Chat.route) {
@@ -113,14 +114,24 @@ fun MainApp(
             composable(NavRoute.Files.route) {
                 FileBrowserScreen(
                     viewModel = fileBrowserViewModel,
-                    onAskAboutFile = { node, content ->
-                        val msg = if (content != null)
-                            "Tell me about this file \"${node.name}\":\n\n$content"
-                        else
-                            "Tell me about \"${node.name}\" in my campaign files."
-                        chatViewModel.sendMessage(msg)
-                        navController.navigate(NavRoute.Chat.route) {
-                            launchSingleTop = true
+                    onAskAboutFile = { node, preloadedContent ->
+                        // Navigate to chat first so the user sees the screen immediately
+                        navController.navigate(NavRoute.Chat.route) { launchSingleTop = true }
+
+                        scope.launch {
+                            // Use preloaded content if available (e.g. from the preview dialog),
+                            // otherwise read the file now — this handles .docx, .txt, .md, etc.
+                            val content = preloadedContent
+                                ?: FileScanner.readFileContent(context, node.uri)
+
+                            val msg = if (!content.isNullOrBlank()) {
+                                "I've opened \"${node.name}\" from my campaign folder. " +
+                                "Here is the file content:\n\n${content.take(8000)}\n\n" +
+                                "Please analyze this and answer any questions about it."
+                            } else {
+                                "Tell me about \"${node.name}\" in my D&D campaign."
+                            }
+                            chatViewModel.sendMessage(msg)
                         }
                     }
                 )
@@ -128,9 +139,7 @@ fun MainApp(
             composable(NavRoute.Settings.route) {
                 SettingsScreen(
                     viewModel = settingsViewModel,
-                    onFolderSelected = { uri ->
-                        dashboardViewModel.scanFolder(uri)
-                    }
+                    onFolderSelected = { uri -> dashboardViewModel.scanFolder(uri) }
                 )
             }
         }
@@ -151,11 +160,7 @@ private fun DnDBottomBar(navController: androidx.navigation.NavHostController) {
             val selected = currentDestination?.hierarchy?.any { it.route == item.route } == true
             NavigationBarItem(
                 icon = {
-                    Icon(
-                        item.icon,
-                        contentDescription = item.label,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    Icon(item.icon, contentDescription = item.label, modifier = Modifier.size(22.dp))
                 },
                 label = {
                     Text(
@@ -167,9 +172,7 @@ private fun DnDBottomBar(navController: androidx.navigation.NavHostController) {
                 selected = selected,
                 onClick = {
                     navController.navigate(item.route) {
-                        popUpTo(navController.graph.findStartDestination().id) {
-                            saveState = true
-                        }
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                         launchSingleTop = true
                         restoreState = true
                     }

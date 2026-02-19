@@ -39,7 +39,9 @@ fun GenerateScreen(viewModel: GenerateViewModel) {
             content = resultContent,
             contentType = selectedType ?: ContentType.NPC,
             onSave = { title ->
-                selectedType?.let { viewModel.saveContent(it, title) }
+                // Pass resultContent directly — never re-read from ViewModel state,
+                // which may already be cleared by the time the coroutine runs.
+                selectedType?.let { viewModel.saveContent(it, title, resultContent) }
                 showResult = false
                 viewModel.clearResult()
                 selectedType = null
