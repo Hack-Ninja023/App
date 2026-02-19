@@ -11,16 +11,21 @@ import com.dnd.campaignmanager.utils.FileScanner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 data class FileBrowserState(
     val root: FileNode? = null,
     val searchQuery: String = "",
-    val searchResults: List<FileNode> = emptyList(),
+    val searchResults: List<FileScanner.SearchResult> = emptyList(),
     val isSearching: Boolean = false,
+    val isSearchLoading: Boolean = false,
     val selectedFile: FileNode? = null,
     val fileContent: String? = null,
-    val pinnedPaths: Set<String> = emptySet()
+    val isLoadingContent: Boolean = false,
+    val pinnedPaths: Set<String> = emptySet(),
+    /** Paths of directories the user has expanded in the tree view. */
+    val expandedPaths: Set<String> = emptySet()
 )
 
 class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
@@ -38,53 +43,59 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setRoot(root: FileNode?) {
-        _state.value = _state.value.copy(root = root)
+        // Reset expanded paths when the folder changes
+        _state.value = _state.value.copy(root = root, expandedPaths = emptySet())
     }
 
+    /** Asynchronously searches both filenames and file contents. */
     fun search(query: String) {
         _state.value = _state.value.copy(searchQuery = query)
         if (query.isBlank()) {
-            _state.value = _state.value.copy(searchResults = emptyList(), isSearching = false)
-        } else {
-            val results = FileScanner.searchFiles(_state.value.root, query)
-            _state.value = _state.value.copy(searchResults = results, isSearching = true)
+            _state.value = _state.value.copy(
+                searchResults = emptyList(),
+                isSearching = false,
+                isSearchLoading = false
+            )
+            return
+        }
+        _state.value = _state.value.copy(isSearching = true, isSearchLoading = true)
+        viewModelScope.launch {
+            val results = FileScanner.searchFiles(getApplication(), _state.value.root, query)
+            _state.value = _state.value.copy(searchResults = results, isSearchLoading = false)
         }
     }
 
+    /** Toggles a directory open/closed by tracking its path in [FileBrowserState.expandedPaths]. */
     fun toggleExpand(node: FileNode) {
-        node.isExpanded = !node.isExpanded
-        // Trigger recomposition by updating state
-        _state.value = _state.value.copy(root = _state.value.root)
+        val current = _state.value.expandedPaths
+        val newPaths = if (node.path in current) current - node.path else current + node.path
+        _state.value = _state.value.copy(expandedPaths = newPaths)
     }
 
+    /** Selects a file and asynchronously loads its text content for readable types. */
     fun selectFile(node: FileNode) {
-        _state.value = _state.value.copy(selectedFile = node)
+        _state.value = _state.value.copy(selectedFile = node, fileContent = null, isLoadingContent = false)
         if (!node.isDirectory && node.fileType in listOf(FileType.TEXT, FileType.MARKDOWN)) {
-            val content = FileScanner.readFileContent(getApplication(), node.uri)
-            _state.value = _state.value.copy(fileContent = content)
-        } else {
-            _state.value = _state.value.copy(fileContent = null)
+            _state.value = _state.value.copy(isLoadingContent = true)
+            viewModelScope.launch {
+                val content = FileScanner.readFileContent(getApplication(), node.uri)
+                _state.value = _state.value.copy(fileContent = content, isLoadingContent = false)
+            }
         }
     }
 
     fun clearSelection() {
-        _state.value = _state.value.copy(selectedFile = null, fileContent = null)
+        _state.value = _state.value.copy(selectedFile = null, fileContent = null, isLoadingContent = false)
     }
 
     fun pinFile(node: FileNode) {
         viewModelScope.launch {
             if (repo.isPinned(node.path)) {
-                // unpin: find and remove
-                repo.getPinnedItems().collect { items ->
-                    items.find { it.path == node.path }?.let { repo.unpinItem(it.id) }
-                    return@collect
-                }
+                // Fetch the current list once (not a streaming collect) and remove the matching item
+                val items = repo.getPinnedItems().first()
+                items.find { it.path == node.path }?.let { repo.unpinItem(it.id) }
             } else {
-                repo.pinItem(PinnedItem(
-                    name = node.name,
-                    path = node.path,
-                    type = "file"
-                ))
+                repo.pinItem(PinnedItem(name = node.name, path = node.path, type = "file"))
             }
         }
     }

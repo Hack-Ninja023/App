@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dnd.campaignmanager.data.models.FileNode
 import com.dnd.campaignmanager.data.models.FileType
+import com.dnd.campaignmanager.utils.FileScanner
 import com.dnd.campaignmanager.ui.theme.*
 
 @Composable
@@ -34,36 +35,33 @@ fun FileBrowserScreen(
             .fillMaxSize()
             .background(DnDDark)
     ) {
-        // Search bar
         SearchBar(
             query = state.searchQuery,
             onQueryChange = { viewModel.search(it) },
             modifier = Modifier.fillMaxWidth()
         )
 
-        if (state.root == null) {
-            EmptyState(modifier = Modifier.fillMaxSize())
-        } else if (state.isSearching) {
-            SearchResultsList(
+        when {
+            state.root == null -> EmptyState(modifier = Modifier.fillMaxSize())
+
+            state.isSearching -> SearchResultsList(
                 results = state.searchResults,
+                isLoading = state.isSearchLoading,
+                query = state.searchQuery,
                 pinnedPaths = state.pinnedPaths,
                 onFileClick = { viewModel.selectFile(it) },
                 onPin = { viewModel.pinFile(it) },
-                onAskAI = { node ->
-                    val content = if (!node.isDirectory) viewModel.state.value.fileContent else null
-                    onAskAboutFile(node, content)
-                }
+                onAskAI = { node -> onAskAboutFile(node, null) }
             )
-        } else {
-            FileTree(
+
+            else -> FileTree(
                 root = state.root!!,
+                expandedPaths = state.expandedPaths,
                 pinnedPaths = state.pinnedPaths,
                 onToggle = { viewModel.toggleExpand(it) },
                 onFileClick = { viewModel.selectFile(it) },
                 onPin = { viewModel.pinFile(it) },
-                onAskAI = { node ->
-                    onAskAboutFile(node, null)
-                }
+                onAskAI = { node -> onAskAboutFile(node, null) }
             )
         }
     }
@@ -73,6 +71,7 @@ fun FileBrowserScreen(
         FilePreviewDialog(
             file = state.selectedFile!!,
             content = state.fileContent,
+            isLoading = state.isLoadingContent,
             onDismiss = { viewModel.clearSelection() },
             onAskAI = {
                 val node = state.selectedFile!!
@@ -88,6 +87,8 @@ fun FileBrowserScreen(
     }
 }
 
+// ─── Search bar ───────────────────────────────────────────────────
+
 @Composable
 private fun SearchBar(query: String, onQueryChange: (String) -> Unit, modifier: Modifier = Modifier) {
     Surface(color = DnDDeep, modifier = modifier) {
@@ -97,7 +98,7 @@ private fun SearchBar(query: String, onQueryChange: (String) -> Unit, modifier: 
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-            placeholder = { Text("Search files...", color = DnDMuted) },
+            placeholder = { Text("Search files & content...", color = DnDMuted) },
             leadingIcon = { Icon(Icons.Default.Search, null, tint = DnDMuted) },
             trailingIcon = {
                 if (query.isNotBlank()) {
@@ -122,6 +123,8 @@ private fun SearchBar(query: String, onQueryChange: (String) -> Unit, modifier: 
     }
 }
 
+// ─── Empty state ──────────────────────────────────────────────────
+
 @Composable
 private fun EmptyState(modifier: Modifier = Modifier) {
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
@@ -140,9 +143,12 @@ private fun EmptyState(modifier: Modifier = Modifier) {
     }
 }
 
+// ─── Tree view ────────────────────────────────────────────────────
+
 @Composable
 private fun FileTree(
     root: FileNode,
+    expandedPaths: Set<String>,
     pinnedPaths: Set<String>,
     onToggle: (FileNode) -> Unit,
     onFileClick: (FileNode) -> Unit,
@@ -158,6 +164,7 @@ private fun FileTree(
             FileTreeNode(
                 node = root,
                 depth = 0,
+                expandedPaths = expandedPaths,
                 pinnedPaths = pinnedPaths,
                 onToggle = onToggle,
                 onFileClick = onFileClick,
@@ -172,31 +179,30 @@ private fun FileTree(
 private fun FileTreeNode(
     node: FileNode,
     depth: Int,
+    expandedPaths: Set<String>,
     pinnedPaths: Set<String>,
     onToggle: (FileNode) -> Unit,
     onFileClick: (FileNode) -> Unit,
     onPin: (FileNode) -> Unit,
     onAskAI: (FileNode) -> Unit
 ) {
-    var showContextMenu by remember { mutableStateOf(false) }
+    var showContextMenu by remember(node.path) { mutableStateOf(false) }
     val isPinned = node.path in pinnedPaths
+    val isExpanded = node.path in expandedPaths
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
-                onClick = {
-                    if (node.isDirectory) onToggle(node) else onFileClick(node)
-                },
+                onClick = { if (node.isDirectory) onToggle(node) else onFileClick(node) },
                 onLongClick = { showContextMenu = true }
             )
-            .padding(start = (depth * 16 + 8).dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            .padding(start = (depth * 16 + 8).dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Expand/collapse arrow for directories
         if (node.isDirectory) {
             Icon(
-                if (node.isExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
+                if (isExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
                 null,
                 tint = DnDMuted,
                 modifier = Modifier.size(18.dp)
@@ -206,12 +212,7 @@ private fun FileTreeNode(
         }
 
         Spacer(Modifier.width(4.dp))
-        Icon(
-            fileIcon(node.fileType),
-            null,
-            tint = fileIconColor(node.fileType),
-            modifier = Modifier.size(18.dp)
-        )
+        Icon(fileIcon(node.fileType), null, tint = fileIconColor(node.fileType), modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
         Text(
             node.name,
@@ -227,7 +228,6 @@ private fun FileTreeNode(
         }
     }
 
-    // Context menu
     if (showContextMenu) {
         DropdownMenu(
             expanded = true,
@@ -242,19 +242,18 @@ private fun FileTreeNode(
             DropdownMenuItem(
                 text = { Text(if (isPinned) "Unpin" else "Pin to Dashboard", color = Color.White) },
                 onClick = { showContextMenu = false; onPin(node) },
-                leadingIcon = {
-                    Icon(Icons.Default.PushPin, null, tint = DnDGold)
-                }
+                leadingIcon = { Icon(Icons.Default.PushPin, null, tint = DnDGold) }
             )
         }
     }
 
-    // Children
-    if (node.isDirectory && node.isExpanded) {
+    // Children — driven entirely by expandedPaths, not a mutable field on FileNode
+    if (node.isDirectory && isExpanded) {
         node.children.forEach { child ->
             FileTreeNode(
                 node = child,
                 depth = depth + 1,
+                expandedPaths = expandedPaths,
                 pinnedPaths = pinnedPaths,
                 onToggle = onToggle,
                 onFileClick = onFileClick,
@@ -265,23 +264,43 @@ private fun FileTreeNode(
     }
 }
 
+// ─── Search results ───────────────────────────────────────────────
+
 @Composable
 private fun SearchResultsList(
-    results: List<FileNode>,
+    results: List<FileScanner.SearchResult>,
+    isLoading: Boolean,
+    query: String,
     pinnedPaths: Set<String>,
     onFileClick: (FileNode) -> Unit,
     onPin: (FileNode) -> Unit,
     onAskAI: (FileNode) -> Unit
 ) {
-    if (results.isEmpty()) {
+    if (isLoading) {
         Box(
-            modifier = Modifier.fillMaxSize().padding(32.dp),
+            modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = DnDGold)
+                Spacer(Modifier.height(12.dp))
+                Text("Searching files & content...", color = DnDMuted, fontSize = 13.sp)
+            }
+        }
+        return
+    }
+
+    if (results.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("🔍", fontSize = 40.sp)
                 Spacer(Modifier.height(12.dp))
-                Text("No files found", color = DnDMuted)
+                Text("No results for \"$query\"", color = DnDMuted)
+                Text(
+                    "Searched file names and text file contents.",
+                    color = DnDMuted,
+                    fontSize = 12.sp
+                )
             }
         }
         return
@@ -289,23 +308,23 @@ private fun SearchResultsList(
 
     LazyColumn(
         contentPadding = PaddingValues(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         item {
             Text(
-                "${results.size} result(s)",
+                "${results.size} result(s) for \"$query\"",
                 color = DnDMuted,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
             )
         }
-        items(results) { node ->
+        items(results, key = { it.node.path }) { result ->
             SearchResultCard(
-                node = node,
-                isPinned = node.path in pinnedPaths,
-                onClick = { onFileClick(node) },
-                onPin = { onPin(node) },
-                onAskAI = { onAskAI(node) }
+                result = result,
+                isPinned = result.node.path in pinnedPaths,
+                onClick = { onFileClick(result.node) },
+                onPin = { onPin(result.node) },
+                onAskAI = { onAskAI(result.node) }
             )
         }
     }
@@ -313,7 +332,7 @@ private fun SearchResultsList(
 
 @Composable
 private fun SearchResultCard(
-    node: FileNode,
+    result: FileScanner.SearchResult,
     isPinned: Boolean,
     onClick: () -> Unit,
     onPin: () -> Unit,
@@ -327,33 +346,65 @@ private fun SearchResultCard(
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.Top
         ) {
-            Icon(fileIcon(node.fileType), null, tint = fileIconColor(node.fileType), modifier = Modifier.size(22.dp))
+            Icon(
+                fileIcon(result.node.fileType),
+                null,
+                tint = fileIconColor(result.node.fileType),
+                modifier = Modifier.size(22.dp).padding(top = 2.dp)
+            )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(node.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                Text(node.path, color = DnDMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            IconButton(onClick = onPin, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    Icons.Default.PushPin,
-                    null,
-                    tint = if (isPinned) DnDGold else DnDMuted,
-                    modifier = Modifier.size(16.dp)
+                Text(result.node.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    result.node.path,
+                    color = DnDMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                // Show content snippet when the match was inside the file body
+                if (result.matchSnippet != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        color = Color(0xFF0F1A2E),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            result.matchSnippet,
+                            color = DnDText,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                    }
+                }
             }
-            IconButton(onClick = onAskAI, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.SmartToy, null, tint = DnDGold, modifier = Modifier.size(16.dp))
+            Column {
+                IconButton(onClick = onPin, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.Default.PushPin,
+                        null,
+                        tint = if (isPinned) DnDGold else DnDMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                IconButton(onClick = onAskAI, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.SmartToy, null, tint = DnDGold, modifier = Modifier.size(16.dp))
+                }
             }
         }
     }
 }
 
+// ─── File preview dialog ──────────────────────────────────────────
+
 @Composable
 private fun FilePreviewDialog(
     file: FileNode,
     content: String?,
+    isLoading: Boolean,
     onDismiss: () -> Unit,
     onAskAI: () -> Unit,
     onPin: () -> Unit
@@ -369,20 +420,33 @@ private fun FilePreviewDialog(
         },
         text = {
             Column {
-                if (content != null) {
-                    Text(
-                        content.take(600) + if (content.length > 600) "..." else "",
-                        color = DnDText,
-                        fontSize = 13.sp,
-                        lineHeight = 20.sp,
-                        modifier = Modifier.verticalScroll(rememberScrollState()).heightIn(max = 300.dp)
-                    )
-                } else {
-                    Text(
-                        "File: ${file.path}\nType: ${file.fileType.name}\nSize: ${file.size} bytes",
-                        color = DnDMuted,
-                        fontSize = 13.sp
-                    )
+                when {
+                    isLoading -> {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = DnDGold, modifier = Modifier.size(28.dp))
+                        }
+                    }
+                    content != null -> {
+                        Text(
+                            content.take(600) + if (content.length > 600) "\n…" else "",
+                            color = DnDText,
+                            fontSize = 13.sp,
+                            lineHeight = 20.sp,
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .heightIn(max = 300.dp)
+                        )
+                    }
+                    else -> {
+                        Text(
+                            "File: ${file.path}\nType: ${file.fileType.name}\nSize: ${file.size} bytes",
+                            color = DnDMuted,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
             }
         },
@@ -409,6 +473,8 @@ private fun FilePreviewDialog(
         shape = RoundedCornerShape(16.dp)
     )
 }
+
+// ─── Icon helpers ─────────────────────────────────────────────────
 
 private fun fileIcon(type: FileType): ImageVector = when (type) {
     FileType.FOLDER -> Icons.Default.Folder

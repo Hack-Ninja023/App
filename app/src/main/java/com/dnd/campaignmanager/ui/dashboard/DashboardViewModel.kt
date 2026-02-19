@@ -1,7 +1,6 @@
 package com.dnd.campaignmanager.ui.dashboard
 
 import android.app.Application
-import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dnd.campaignmanager.data.models.CampaignStats
@@ -21,7 +20,8 @@ data class DashboardState(
     val stats: CampaignStats = CampaignStats(),
     val pinnedItems: List<PinnedItem> = emptyList(),
     val isScanning: Boolean = false,
-    val folderSet: Boolean = false
+    val folderSet: Boolean = false,
+    val scanError: String? = null
 )
 
 class DashboardViewModel(app: Application) : AndroidViewModel(app) {
@@ -31,8 +31,9 @@ class DashboardViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(DashboardState())
     val state: StateFlow<DashboardState> = _state.asStateFlow()
 
-    var fileTree: FileNode? = null
-        private set
+    // Exposed as a StateFlow so observers (Chat, Files) recompose when the tree changes
+    private val _fileTree = MutableStateFlow<FileNode?>(null)
+    val fileTree: StateFlow<FileNode?> = _fileTree.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -45,23 +46,42 @@ class DashboardViewModel(app: Application) : AndroidViewModel(app) {
                 _state.value = _state.value.copy(pinnedItems = items)
             }
         }
+        // Auto-load previously selected folder on startup
         viewModelScope.launch {
-            prefs.campaignFolderUri.first().let { uri ->
-                if (uri.isNotBlank()) scanFolder(uri)
+            val savedUri = prefs.campaignFolderUri.first()
+            if (savedUri.isNotBlank()) {
+                scanFolder(savedUri, persist = false) // already persisted
             }
         }
     }
 
-    fun scanFolder(uriString: String) {
+    /**
+     * Scans [uriString] and, when [persist] is true, saves it to preferences.
+     * Building the tree is done on IO via FileScanner.buildFileTree().
+     */
+    fun scanFolder(uriString: String, persist: Boolean = true) {
         viewModelScope.launch {
-            _state.value = _state.value.copy(isScanning = true, folderSet = true)
+            _state.value = _state.value.copy(isScanning = true, folderSet = true, scanError = null)
+
+            if (persist) {
+                prefs.saveCampaignFolderUri(uriString)
+            }
+
             val tree = FileScanner.buildFileTree(getApplication(), uriString)
-            fileTree = tree
+            if (tree == null) {
+                _state.value = _state.value.copy(
+                    isScanning = false,
+                    scanError = "Could not read folder. Make sure you granted access."
+                )
+                return@launch
+            }
+
+            _fileTree.value = tree
             val stats = FileScanner.computeStats(tree)
             _state.value = _state.value.copy(
                 stats = stats,
                 isScanning = false,
-                folderSet = uriString.isNotBlank()
+                folderSet = true
             )
         }
     }

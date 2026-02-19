@@ -1,5 +1,6 @@
 package com.dnd.campaignmanager.ui.settings
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -13,12 +14,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dnd.campaignmanager.utils.FileScanner
 import com.dnd.campaignmanager.ui.theme.*
 
 @Composable
@@ -28,11 +31,14 @@ fun SettingsScreen(
 ) {
     val state by viewModel.state.collectAsState()
     var showApiKey by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     val folderPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
+    ) { uri: Uri? ->
         uri?.let {
+            // Persist SAF permission so files remain readable after app restart
+            FileScanner.persistUriPermission(context, it)
             viewModel.saveFolderUri(it.toString())
             onFolderSelected(it.toString())
         }

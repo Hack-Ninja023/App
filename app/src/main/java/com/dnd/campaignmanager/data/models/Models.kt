@@ -23,8 +23,7 @@ data class FileNode(
     val isDirectory: Boolean,
     val fileType: FileType,
     val size: Long = 0L,
-    val children: MutableList<FileNode> = mutableListOf(),
-    var isExpanded: Boolean = false
+    val children: MutableList<FileNode> = mutableListOf()
 )
 
 enum class FileType {

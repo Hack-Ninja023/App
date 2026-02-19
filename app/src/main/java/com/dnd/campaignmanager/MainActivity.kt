@@ -82,10 +82,11 @@ fun MainApp(
 ) {
     val navController = rememberNavController()
 
-    // Keep file tree in sync across screens
-    LaunchedEffect(dashboardViewModel.fileTree) {
-        chatViewModel.fileTree = dashboardViewModel.fileTree
-        fileBrowserViewModel.setRoot(dashboardViewModel.fileTree)
+    // Propagate file tree to Chat and File Browser whenever it changes
+    val fileTree by dashboardViewModel.fileTree.collectAsState()
+    LaunchedEffect(fileTree) {
+        chatViewModel.fileTree = fileTree
+        fileBrowserViewModel.setRoot(fileTree)
     }
 
     Scaffold(
@@ -100,13 +101,8 @@ fun MainApp(
             modifier = Modifier.padding(innerPadding)
         ) {
             composable(NavRoute.Dashboard.route) {
-                DashboardScreen(
-                    viewModel = dashboardViewModel,
-                    onFolderSelected = { uri ->
-                        chatViewModel.fileTree = dashboardViewModel.fileTree
-                        fileBrowserViewModel.setRoot(dashboardViewModel.fileTree)
-                    }
-                )
+                // Propagation to chat/files is handled by LaunchedEffect(fileTree) above
+                DashboardScreen(viewModel = dashboardViewModel)
             }
             composable(NavRoute.Chat.route) {
                 ChatScreen(viewModel = chatViewModel)
