@@ -27,14 +27,15 @@ data class FileNode(
 )
 
 enum class FileType {
-    FOLDER, PDF, TEXT, IMAGE, MARKDOWN, UNKNOWN
+    FOLDER, PDF, TEXT, IMAGE, MARKDOWN, DOCX, UNKNOWN
 }
 
 fun String.toFileType(): FileType = when (lowercase().substringAfterLast('.')) {
     "pdf" -> FileType.PDF
-    "txt" -> FileType.TEXT
+    "txt", "rtf" -> FileType.TEXT
     "md", "markdown" -> FileType.MARKDOWN
     "jpg", "jpeg", "png", "webp", "gif", "bmp" -> FileType.IMAGE
+    "docx", "doc", "odt" -> FileType.DOCX
     else -> FileType.UNKNOWN
 }
 

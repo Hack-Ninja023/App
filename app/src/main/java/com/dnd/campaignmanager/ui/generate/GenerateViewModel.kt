@@ -80,15 +80,30 @@ class GenerateViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun saveContent(type: ContentType, title: String) {
-        val text = _state.value.generatedText
-        if (text.isBlank()) return
+    /**
+     * Saves [contentText] to the local database. Content is passed directly by the
+     * caller (the screen holds the local copy) so there is no dependency on the
+     * ViewModel state at the exact moment of the call.
+     */
+    fun saveContent(type: ContentType, title: String, contentText: String) {
+        if (contentText.isBlank()) return
+        val resolvedTitle = title.ifBlank {
+            val ts = java.text.SimpleDateFormat("MMM dd HH:mm", java.util.Locale.getDefault())
+                .format(java.util.Date())
+            "${type.displayName} — $ts"
+        }
         viewModelScope.launch {
-            repo.saveContent(GeneratedContent(
-                type = type.name,
-                title = title.ifBlank { "${type.displayName} - ${java.text.SimpleDateFormat("MMM dd HH:mm").format(java.util.Date())}" },
-                content = text
-            ))
+            try {
+                repo.saveContent(
+                    GeneratedContent(
+                        type = type.name,
+                        title = resolvedTitle,
+                        content = contentText
+                    )
+                )
+            } catch (_: Exception) {
+                // Room insert failure — surface via state if needed in future
+            }
         }
     }
 

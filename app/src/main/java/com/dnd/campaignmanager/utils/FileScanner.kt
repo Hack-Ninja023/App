@@ -10,6 +10,8 @@ import com.dnd.campaignmanager.data.models.FileType
 import com.dnd.campaignmanager.data.models.toFileType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.InputStream
+import java.util.zip.ZipInputStream
 
 object FileScanner {
 
@@ -24,10 +26,12 @@ object FileScanner {
     private val questKeywords = listOf("quest", "mission", "adventure", "hook", "plot")
     private val sessionKeywords = listOf("session", "log", "notes", "recap", "summary")
 
+    // File types whose content can be read as plain text
+    private val readableTypes = setOf(FileType.TEXT, FileType.MARKDOWN, FileType.DOCX)
+
     /**
      * MUST be called immediately after the user picks a folder with OpenDocumentTree.
-     * Without this the SAF permission is transient — the app loses file access after the
-     * process restarts.
+     * Without this the SAF permission is transient and the app loses access on restart.
      */
     fun persistUriPermission(context: Context, uri: Uri) {
         try {
@@ -88,7 +92,73 @@ object FileScanner {
         return CampaignStats(totalFiles, cities, players, maps, npcs, quests, sessions)
     }
 
-    /** Reads up to [maxFiles] text/markdown files for AI context. Runs on IO. */
+    // ─── Text extraction ──────────────────────────────────────────────
+
+    /**
+     * Extracts plain text from a .docx / .odt file (both are ZIP+XML).
+     * Reads word/document.xml and strips all XML tags, preserving paragraph breaks.
+     */
+    private fun extractDocxText(stream: InputStream): String {
+        return try {
+            val zip = ZipInputStream(stream)
+            var entry = zip.nextEntry
+            var result = ""
+            while (entry != null) {
+                if (entry.name == "word/document.xml" || entry.name == "content.xml") {
+                    val xml = zip.bufferedReader(Charsets.UTF_8).readText()
+                    result = xml
+                        // Paragraph and line breaks → real newlines
+                        .replace(Regex("<w:p[ />][^>]*>|<w:p>|</w:p>"), "\n")
+                        .replace(Regex("<w:br[^>]*/?>"), "\n")
+                        // Strip remaining tags
+                        .replace(Regex("<[^>]+>"), "")
+                        // Decode XML entities
+                        .replace("&amp;", "&")
+                        .replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .replace("&quot;", "\"")
+                        .replace("&apos;", "'")
+                        // Collapse excessive whitespace
+                        .replace(Regex("[ \t]+"), " ")
+                        .replace(Regex("\n{3,}"), "\n\n")
+                        .trim()
+                    break
+                }
+                zip.closeEntry()
+                entry = zip.nextEntry
+            }
+            result
+        } catch (_: Exception) { "" }
+    }
+
+    /**
+     * Reads a single file's content as a string.
+     * Handles plain text AND .docx/.odt files. Runs on IO.
+     */
+    suspend fun readFileContent(context: Context, fileUri: String): String? =
+        withContext(Dispatchers.IO) {
+            try {
+                val uri = Uri.parse(fileUri)
+                val fileType = fileUri.substringAfterLast('.').lowercase().let {
+                    when (it) {
+                        "docx", "doc", "odt" -> FileType.DOCX
+                        "txt", "rtf" -> FileType.TEXT
+                        "md", "markdown" -> FileType.MARKDOWN
+                        else -> FileType.UNKNOWN
+                    }
+                }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    when (fileType) {
+                        FileType.DOCX -> extractDocxText(stream).take(12000).ifBlank { null }
+                        FileType.TEXT, FileType.MARKDOWN ->
+                            stream.bufferedReader().readText().take(12000)
+                        else -> null
+                    }
+                }
+            } catch (_: Exception) { null }
+        }
+
+    /** Reads up to [maxFiles] readable files for AI context. Runs on IO. */
     suspend fun collectReadableFiles(
         context: Context,
         root: FileNode?,
@@ -99,11 +169,14 @@ object FileScanner {
 
         fun walk(node: FileNode) {
             if (results.size >= maxFiles) return
-            if (!node.isDirectory && node.fileType in listOf(FileType.TEXT, FileType.MARKDOWN)) {
+            if (!node.isDirectory && node.fileType in readableTypes) {
                 try {
                     val uri = Uri.parse(node.uri)
                     val text = context.contentResolver.openInputStream(uri)?.use { stream ->
-                        stream.bufferedReader().readText().take(8000)
+                        when (node.fileType) {
+                            FileType.DOCX -> extractDocxText(stream).take(8000)
+                            else -> stream.bufferedReader().readText().take(8000)
+                        }
                     } ?: ""
                     if (text.isNotBlank()) results.add(Pair(node.name, text))
                 } catch (_: Exception) {}
@@ -115,14 +188,14 @@ object FileScanner {
     }
 
     /**
-     * Searches file/folder names AND the text content of every readable file.
-     * Returns [SearchResult] entries; [SearchResult.matchSnippet] is set when the hit
-     * was inside the file body rather than the file name.
+     * Searches file/folder names AND the text body of every readable file
+     * (including .docx). Returns results with a content snippet when the match
+     * was inside the file rather than just the name.
      * Runs on IO.
      */
     data class SearchResult(
         val node: FileNode,
-        /** ~160-char excerpt surrounding the first content match; null if name-only match. */
+        /** ~160-char excerpt around the first content match; null for name-only matches. */
         val matchSnippet: String? = null
     )
 
@@ -138,14 +211,15 @@ object FileScanner {
         fun walk(node: FileNode) {
             val nameMatch = node.name.lowercase().contains(q)
 
-            if (!node.isDirectory &&
-                node.fileType in listOf(FileType.TEXT, FileType.MARKDOWN)
-            ) {
+            if (!node.isDirectory && node.fileType in readableTypes) {
                 var contentSnippet: String? = null
                 try {
                     val uri = Uri.parse(node.uri)
-                    val text = context.contentResolver.openInputStream(uri)?.use { s ->
-                        s.bufferedReader().readText()
+                    val text = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        when (node.fileType) {
+                            FileType.DOCX -> extractDocxText(stream)
+                            else -> stream.bufferedReader().readText()
+                        }
                     } ?: ""
                     if (!nameMatch && text.lowercase().contains(q)) {
                         val idx = text.lowercase().indexOf(q)
@@ -167,15 +241,4 @@ object FileScanner {
         walk(root)
         results
     }
-
-    /** Reads a single file's full content. Runs on IO. */
-    suspend fun readFileContent(context: Context, fileUri: String): String? =
-        withContext(Dispatchers.IO) {
-            try {
-                val uri = Uri.parse(fileUri)
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    stream.bufferedReader().readText().take(12000)
-                }
-            } catch (_: Exception) { null }
-        }
 }

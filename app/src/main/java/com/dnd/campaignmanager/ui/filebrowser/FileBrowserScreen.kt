@@ -482,6 +482,7 @@ private fun fileIcon(type: FileType): ImageVector = when (type) {
     FileType.IMAGE -> Icons.Default.Image
     FileType.TEXT -> Icons.Default.Article
     FileType.MARKDOWN -> Icons.Default.Notes
+    FileType.DOCX -> Icons.Default.Description
     FileType.UNKNOWN -> Icons.Default.InsertDriveFile
 }
 
@@ -491,5 +492,6 @@ private fun fileIconColor(type: FileType): Color = when (type) {
     FileType.IMAGE -> Color(0xFF69F0AE)
     FileType.TEXT -> Color(0xFF82AAFF)
     FileType.MARKDOWN -> Color(0xFFB39DDB)
+    FileType.DOCX -> Color(0xFF4FC3F7)
     FileType.UNKNOWN -> Color(0xFF9E9E9E)
 }
